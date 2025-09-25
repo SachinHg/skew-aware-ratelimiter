@@ -1,0 +1,219 @@
+version: '3.8'
+
+services:
+  # Redis cluster for high availability
+  redis-master:
+    image: redis:7-alpine
+    command: redis-server --requirepass ${REDIS_PASSWORD:-testpassword} --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-master-data:/data
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-testpassword}
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD:-testpassword}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - load-test-network
+
+  redis-replica:
+    image: redis:7-alpine
+    command: redis-server --requirepass ${REDIS_PASSWORD:-testpassword} --replicaof redis-master 6379 --appendonly yes
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-testpassword}
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD:-testpassword}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - load-test-network
+
+  # Rate limiter service
+  rate-limiter:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - REDIS_ADDR=redis-master:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-testpassword}
+      - REDIS_USE_TLS=false
+      - METRICS_AUTH_TOKEN=${MONITORING_AUTH_TOKEN:-test-token}
+      - RATE_LIMIT=${RL_LIMIT:-1000}
+      - BURST_LIMIT=${RL_BURST:-100}
+      - REFILL_RATE=${RL_REFILL_RATE:-100.0}
+      - ENABLE_SKEW_DETECTION=true
+      - CONSERVATIVE_MODE=true
+      - ENABLE_INPUT_VALIDATION=true
+      - ENABLE_CIRCUIT_BREAKER=true
+      - ENABLE_METRICS=true
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-H", "Authorization: Bearer ${MONITORING_AUTH_TOKEN:-test-token}", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - load-test-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 1G
+        reservations:
+          cpus: '1.0'
+          memory: 512M
+
+  # Load testing service - K6
+  k6-load-test:
+    image: grafana/k6:latest
+    volumes:
+      - ./load-tests:/scripts
+      - ./load-test-results:/results
+    command: run --out json=/results/load-test-results.json /scripts/load-test.js
+    depends_on:
+      rate-limiter:
+        condition: service_healthy
+    environment:
+      - RATE_LIMITER_URL=http://rate-limiter:8080
+      - MONITORING_TOKEN=${MONITORING_AUTH_TOKEN:-test-token}
+    networks:
+      - load-test-network
+
+  # Load testing service - Apache Bench (AB)
+  ab-load-test:
+    image: httpd:alpine
+    volumes:
+      - ./load-tests:/scripts
+      - ./load-test-results:/results
+    command: |
+      sh -c "
+        apk add --no-cache apache2-utils curl &&
+        echo 'Starting Apache Bench load test...' &&
+        ab -n 10000 -c 100 -H 'Authorization: Bearer ${MONITORING_AUTH_TOKEN:-test-token}' http://rate-limiter:8080/health > /results/ab-results.txt &&
+        echo 'Apache Bench test completed'
+      "
+    depends_on:
+      rate-limiter:
+        condition: service_healthy
+    networks:
+      - load-test-network
+
+  # Load testing service - Custom Go load tester
+  go-load-test:
+    build:
+      context: ./load-tests
+      dockerfile: Dockerfile
+    volumes:
+      - ./load-test-results:/results
+    environment:
+      - RATE_LIMITER_URL=http://rate-limiter:8080
+      - MONITORING_TOKEN=${MONITORING_AUTH_TOKEN:-test-token}
+      - CONCURRENT_USERS=1000
+      - REQUESTS_PER_USER=100
+      - TEST_DURATION=300s
+    depends_on:
+      rate-limiter:
+        condition: service_healthy
+    networks:
+      - load-test-network
+
+  # Monitoring - Prometheus
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    networks:
+      - load-test-network
+
+  # Monitoring - Grafana
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    networks:
+      - load-test-network
+
+  # Redis monitoring - RedisInsight
+  redis-insight:
+    image: redislabs/redisinsight:latest
+    ports:
+      - "8001:8001"
+    volumes:
+      - redis-insight-data:/data
+    depends_on:
+      - redis-master
+    networks:
+      - load-test-network
+
+  # System monitoring - cAdvisor
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    ports:
+      - "8081:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    privileged: true
+    devices:
+      - /dev/kmsg
+    networks:
+      - load-test-network
+
+  # Load test orchestrator
+  load-test-orchestrator:
+    build:
+      context: ./load-tests
+      dockerfile: Dockerfile.orchestrator
+    volumes:
+      - ./load-test-results:/results
+      - ./load-tests:/scripts
+    environment:
+      - RATE_LIMITER_URL=http://rate-limiter:8080
+      - MONITORING_TOKEN=${MONITORING_AUTH_TOKEN:-test-token}
+      - TEST_SCENARIOS=basic,stress,spike,volume,endurance
+    depends_on:
+      rate-limiter:
+        condition: service_healthy
+      prometheus:
+        condition: service_started
+    networks:
+      - load-test-network
+
+volumes:
+  redis-master-data:
+  prometheus-data:
+  grafana-data:
+  redis-insight-data:
+
+networks:
+  load-test-network:
+    driver: bridge

@@ -1,0 +1,489 @@
+openapi: 3.0.3
+info:
+  title: Skew-Aware Rate Limiter API
+  description: |
+    A production-ready, enterprise-grade rate limiting service with clock skew detection,
+    intelligent caching, circuit breaker patterns, and comprehensive monitoring.
+    
+    ## Features
+    - **Skew-Aware**: Automatically detects and compensates for clock differences
+    - **High Performance**: 6,000+ RPS with sub-5ms latency
+    - **Fault Tolerant**: Circuit breaker patterns and graceful degradation
+    - **Secure**: Authentication, input validation, and TLS encryption
+    - **Observable**: Comprehensive metrics and health monitoring
+    
+    ## Rate Limiting Algorithms
+    - **Token Bucket**: Smooth rate limiting with burst capacity
+    - **Sliding Window**: Strict window-based rate limiting
+    
+    ## Multi-Language Support
+    This API can be integrated with any programming language via HTTP.
+  version: 1.0.0
+  contact:
+    name: Rate Limiter API Support
+    email: support@example.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+  - url: https://rate-limiter.production.com
+    description: Production server
+
+paths:
+  /:
+    get:
+      summary: Basic endpoint
+      description: Simple endpoint to test connectivity and basic rate limiting
+      tags:
+        - Basic
+      responses:
+        '200':
+          description: Success
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Rate limited API endpoint"
+          headers:
+            X-RateLimit-Limit:
+              description: Maximum requests allowed per time window
+              schema:
+                type: integer
+                example: 1000
+            X-RateLimit-Remaining:
+              description: Number of requests remaining in current window
+              schema:
+                type: integer
+                example: 999
+            X-RateLimit-Reset:
+              description: Time when the rate limit resets (seconds)
+              schema:
+                type: integer
+                example: 60
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          headers:
+            X-RateLimit-Limit:
+              description: Maximum requests allowed per time window
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Number of requests remaining in current window
+              schema:
+                type: integer
+            X-RateLimit-Reset:
+              description: Time when the rate limit resets (seconds)
+              schema:
+                type: integer
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+
+  /api/data:
+    get:
+      summary: Data endpoint with rate limiting
+      description: Example data endpoint that demonstrates rate limiting with custom headers
+      tags:
+        - API
+      parameters:
+        - name: X-Api-Key
+          in: header
+          description: API key for authentication (optional)
+          schema:
+            type: string
+            example: "user-123"
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Data endpoint"
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: "2025-09-24T18:33:08Z"
+          headers:
+            X-RateLimit-Limit:
+              description: Maximum requests allowed per time window
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Number of requests remaining in current window
+              schema:
+                type: integer
+            X-RateLimit-Reset:
+              description: Time when the rate limit resets (seconds)
+              schema:
+                type: integer
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /health:
+    get:
+      summary: Health check endpoint
+      description: Comprehensive health check including system status, performance metrics, and component health
+      tags:
+        - Monitoring
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: System is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '401':
+          description: Unauthorized - Missing or invalid authentication token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /metrics:
+    get:
+      summary: Metrics endpoint
+      description: Comprehensive system metrics including performance, cache, circuit breaker, and rate limiting statistics
+      tags:
+        - Monitoring
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Metrics data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricsResponse'
+        '401':
+          description: Unauthorized - Missing or invalid authentication token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /skew:
+    get:
+      summary: Clock skew information
+      description: Information about detected clock skew between client and Redis server
+      tags:
+        - Monitoring
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Skew information
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkewResponse'
+        '401':
+          description: Unauthorized - Missing or invalid authentication token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Bearer token authentication for monitoring endpoints.
+        Set the token in the Authorization header: `Bearer your-token-here`
+        
+        Example:
+        ```
+        Authorization: Bearer secure_monitoring_token_456
+        ```
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Error type
+          example: "Rate limit exceeded"
+        message:
+          type: string
+          description: Detailed error message
+          example: "Request limit exceeded. Try again in 60 seconds."
+        retry_after:
+          type: integer
+          description: Seconds to wait before retrying
+          example: 60
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [healthy, unhealthy, degraded]
+          description: Overall system health status
+        timestamp:
+          type: string
+          format: date-time
+          description: Timestamp of health check
+        circuit_breaker:
+          type: object
+          properties:
+            state:
+              type: string
+              enum: [closed, open, half_open]
+              description: Circuit breaker state
+            failures:
+              type: integer
+              description: Number of failures
+            successes:
+              type: integer
+              description: Number of successes
+            failure_rate:
+              type: number
+              format: float
+              description: Failure rate percentage
+        skew:
+          type: object
+          properties:
+            checked:
+              type: string
+              format: date-time
+              description: When skew was last checked
+            detected:
+              type: string
+              description: Detected skew duration
+              example: "365.177929ms"
+            valid:
+              type: boolean
+              description: Whether skew detection is valid
+        summary:
+          type: object
+          properties:
+            total_requests:
+              type: integer
+              description: Total requests processed
+            allowed_requests:
+              type: integer
+              description: Requests that were allowed
+            denied_requests:
+              type: integer
+              description: Requests that were denied
+            avg_latency:
+              type: string
+              description: Average request latency
+              example: "2.732917ms"
+            deny_rate:
+              type: number
+              format: float
+              description: Request denial rate percentage
+            redis_errors:
+              type: integer
+              description: Number of Redis errors
+
+    MetricsResponse:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          description: Timestamp of metrics collection
+        metrics:
+          type: object
+          properties:
+            TotalRequests:
+              type: integer
+              description: Total requests processed
+            AllowedRequests:
+              type: integer
+              description: Requests that were allowed
+            DeniedRequests:
+              type: integer
+              description: Requests that were denied
+            TotalTokens:
+              type: integer
+              description: Total tokens available
+            ConsumedTokens:
+              type: integer
+              description: Tokens consumed
+            SkewChecks:
+              type: integer
+              description: Number of skew checks performed
+            SkewDetections:
+              type: integer
+              description: Number of skew detections
+            ExcessiveSkewCount:
+              type: integer
+              description: Number of excessive skew detections
+            LastSkewCheck:
+              type: string
+              format: date-time
+              description: Timestamp of last skew check
+            LastDetectedSkew:
+              type: integer
+              description: Last detected skew in nanoseconds
+            RedisErrors:
+              type: integer
+              description: Number of Redis errors
+            LuaScriptErrors:
+              type: integer
+              description: Number of Lua script errors
+            AvgLatency:
+              type: integer
+              description: Average latency in nanoseconds
+            MaxLatency:
+              type: integer
+              description: Maximum latency in nanoseconds
+            DenyRate:
+              type: number
+              format: float
+              description: Request denial rate percentage
+        cache:
+          type: object
+          properties:
+            size:
+              type: integer
+              description: Current cache size
+            max_size:
+              type: integer
+              description: Maximum cache size
+            hits:
+              type: integer
+              description: Cache hits
+            misses:
+              type: integer
+              description: Cache misses
+            hit_rate:
+              type: number
+              format: float
+              description: Cache hit rate percentage
+            evictions:
+              type: integer
+              description: Number of cache evictions
+            cleanups:
+              type: integer
+              description: Number of cache cleanups
+            utilization:
+              type: number
+              format: float
+              description: Cache utilization percentage
+        circuit_breaker:
+          type: object
+          properties:
+            state:
+              type: string
+              enum: [closed, open, half_open]
+              description: Circuit breaker state
+            failures:
+              type: integer
+              description: Number of failures
+            successes:
+              type: integer
+              description: Number of successes
+            failure_rate:
+              type: number
+              format: float
+              description: Failure rate percentage
+            last_failure:
+              type: string
+              format: date-time
+              description: Timestamp of last failure
+            last_state_change:
+              type: string
+              format: date-time
+              description: Timestamp of last state change
+        performance:
+          type: object
+          properties:
+            active_keys:
+              type: integer
+              description: Number of active rate limit keys
+            avg_processing_time:
+              type: string
+              description: Average processing time
+            error_rate:
+              type: number
+              format: float
+              description: Error rate percentage
+            health_score:
+              type: number
+              format: float
+              description: System health score (0-100)
+            max_processing_time:
+              type: string
+              description: Maximum processing time
+            memory_usage:
+              type: integer
+              description: Memory usage in bytes
+            performance_grade:
+              type: string
+              enum: [A, B, C, D, F]
+              description: Performance grade
+            requests_per_second:
+              type: integer
+              description: Current requests per second
+
+    SkewResponse:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          description: Timestamp of skew information
+        skew_info:
+          type: object
+          properties:
+            DetectedSkew:
+              type: integer
+              description: Detected skew in nanoseconds
+            LastChecked:
+              type: string
+              format: date-time
+              description: When skew was last checked
+            IsValid:
+              type: boolean
+              description: Whether skew detection is valid
+            IsExcessive:
+              type: boolean
+              description: Whether skew exceeds threshold
+            CheckCount:
+              type: integer
+              description: Number of skew checks performed
+            DetectionCount:
+              type: integer
+              description: Number of skew detections
+            ExcessiveCount:
+              type: integer
+              description: Number of excessive skew detections
+        conservative_mode:
+          type: boolean
+          description: Whether conservative mode is active
+        threshold_exceeded:
+          type: boolean
+          description: Whether skew threshold is exceeded
+
+tags:
+  - name: Basic
+    description: Basic connectivity and testing endpoints
+  - name: API
+    description: API endpoints with rate limiting
+  - name: Monitoring
+    description: Health, metrics, and monitoring endpoints
